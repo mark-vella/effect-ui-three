@@ -1,3 +1,3 @@
-import { addEqualityTesters } from "@effect/vitest"
+import * as Vitest from "@effect/vitest"
 
-addEqualityTesters()
+Vitest.addEqualityTesters()

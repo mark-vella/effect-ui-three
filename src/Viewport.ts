@@ -17,7 +17,7 @@ export interface Size {
   readonly height: number
 }
 
-export interface ViewportShape {
+export interface ViewportApi {
   readonly size: () => Size
   readonly dpr: () => number
   /** Calls `listener` after each change, and returns its removal. */
@@ -26,47 +26,46 @@ export interface ViewportShape {
   readonly set: (size: Size, dpr?: number) => void
 }
 
-export class Viewport extends Context.Service<Viewport, ViewportShape>()(
-  "@effect/ui-three/Viewport"
-) {}
+export class Viewport extends Context.Service<Viewport, ViewportApi>()("effect-ui-three/Viewport") {}
 
-declare module "@effect/ui/Command" {
+declare module "effect/ui/Command" {
   interface FrameworkServices {
     readonly ThreeViewport: Viewport
   }
 }
 
-export const make = (
-  initial: Size = { width: 0, height: 0 },
-  initialDpr = 1
-): ViewportShape => {
+export const make = (initial: Size = { width: 0, height: 0 }, initialDpr = 1): ViewportApi => {
   let size = initial
   let dpr = initialDpr
-  const listeners = new Set<{ readonly f: (size: Size, dpr: number) => void }>()
+  const listeners = new Set<{ readonly listener: (size: Size, dpr: number) => void }>()
+
   return {
     size: () => size,
     dpr: () => dpr,
-    listen(f) {
-      const entry = { f }
+    listen(listener) {
+      const entry = { listener }
       listeners.add(entry)
+
       return () => {
         listeners.delete(entry)
       }
     },
     set(next, nextDpr = dpr) {
-      if (
-        next.width === size.width && next.height === size.height &&
-        nextDpr === dpr
-      ) return
+      if (next.width === size.width && next.height === size.height && nextDpr === dpr) {
+        return
+      }
+
       size = { width: next.width, height: next.height }
       dpr = nextDpr
+
       for (const entry of Array.from(listeners)) {
-        if (listeners.has(entry)) entry.f(size, dpr)
+        if (listeners.has(entry)) {
+          entry.listener(size, dpr)
+        }
       }
-    }
+    },
   }
 }
 
 /** Provides `viewport` as the `Viewport` service. */
-export const layerFrom = (viewport: ViewportShape): Layer.Layer<Viewport> =>
-  Layer.succeed(Viewport, viewport)
+export const layerFrom = (viewport: ViewportApi): Layer.Layer<Viewport> => Layer.succeed(Viewport, viewport)

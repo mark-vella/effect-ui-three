@@ -48,7 +48,7 @@ const Spinners = Three.component({
   props: SpinnersProps,
   model: SpinnersModel,
   message: SpinnersMessage,
-  events: SpinnersEvents
+  events: SpinnersEvents,
 }).make({
   // ...
   view: (h, model) =>
@@ -60,12 +60,9 @@ const Spinners = Three.component({
           .set({ position: [id * 1.6, 0, 0] })
           .on("click", SpinnersMessage.ClickedCube({ id }))
           .onMount(Spin({ speed: h.props.speed }))
-          .children(
-            h.boxGeometry.args(1, 1, 1),
-            h.meshStandardMaterial.set({ color: colorOf(model, id) })
-          )
-      )
-    )
+          .children(h.boxGeometry.args(1, 1, 1), h.meshStandardMaterial.set({ color: colorOf(model, id) })),
+      ),
+    ),
 })
 ```
 
@@ -117,8 +114,7 @@ There are two ways to put a scene on screen:
 
   ```ts
   const canvas = document.querySelector("canvas")!
-  Layer.launch(ThreeHost.mount(Spinners, { count: 3, speed: 1 }, canvas))
-    .pipe(Effect.runFork)
+  Layer.launch(ThreeHost.mount(Spinners, { count: 3, speed: 1 }, canvas)).pipe(Effect.runFork)
   ```
 
 - **A scene embedded in an HTML view**, with `ThreeCanvas` (see
@@ -181,6 +177,7 @@ refs are all derived from the catalogue's type. The type tests in
 
   There is no global `extend()`, so two vocabularies don't interfere, in tests
   or in one app.
+
 - **Reserved names.** A tag may not use a name `h` already has: `text`,
   `props`, `el`, `id`, `isRunning`, `lazy`, `keepAlive`, `queries` or `reads`.
   `text`, for one, would replace `h.text`.
@@ -344,13 +341,10 @@ steps apply the motion directly to the nodes, as `useFrame` does in React
 Three Fiber and `useTask` does in Threlte:
 
 ```ts
-const Spin = FrameLoop.step(
-  "Spin",
-  { args: { speed: Schema.Number } },
-  (node: THREE.Object3D, args) =>
-    Effect.succeed((frame) => {
-      node.rotation.y += args().speed * frame.delta
-    })
+const Spin = FrameLoop.step("Spin", { args: { speed: Schema.Number } }, (node: THREE.Object3D, args) =>
+  Effect.succeed((frame) => {
+    node.rotation.y += args().speed * frame.delta
+  }),
 )
 
 // in a view
@@ -414,7 +408,7 @@ ThreeCanvas.view(h, SpinnersCanvas, {
   settings: { toneMapping: "aces" },
   onEmit: (event) => AppMessage.PickedCube({ id: event.id }),
   onReady: ({ backend }) => AppMessage.StartedRenderer({ backend }),
-  onUnavailable: ({ reason }) => AppMessage.FailedRenderer({ reason })
+  onUnavailable: ({ reason }) => AppMessage.FailedRenderer({ reason }),
 })
   .key(model.renderer)
   .attr("aria-label", "Spinning cubes")

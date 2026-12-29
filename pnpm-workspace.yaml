@@ -1,2 +1,114 @@
+packages:
+  - "apps/*"
+  - "infra/*"
+  - "packages/*"
+
+# Every version lives in a catalog below. A version outside an existing entry is an error.
+catalogMode: strict
+
+# Drops a catalog entry that no package.json names.
+# Keeps flat catalogPrune for pnpm 10 bootstrap compatibility (pnpm 10 rejects grouped catalog.entries before pmOnFail switches to pnpm 12).
+catalogPrune: true
+
+# pnpm add of a bare name writes an exact version. An explicit range is still saved as a range.
+saveExact: true
+
+# One day. Set explicitly so minimumReleaseAgeStrict defaults to on.
+minimumReleaseAge: 1440
+
+# Fail when no version in range is old enough. A younger release is an error.
+minimumReleaseAgeStrict: true
+
+# The packages this setup installs by name skip the release-age wait, so their newest release is usable the day it ships.
+# Their platform binaries are separate packages and are listed too. Every other dependency still waits one day.
+minimumReleaseAgeExclude:
+  - "@effect/*"
+  - "@oxfmt/*"
+  - "@oxlint-tsgolint/*"
+  - "@oxlint/*"
+  - "@tsrs/*"
+  - "@types/node"
+  - effect
+  - oxfmt
+  - oxlint
+  - oxlint-tsgolint
+  - tla
+  - traits
+  - tsrs
+
+# Refuse a publish whose trust evidence is weaker than an older publish of the same package.
+trustPolicy: no-downgrade
+
+# false rechecks the lockfile. true would skip the release-age and trust checks.
+trustLockfile: false
+
+# A git URL or a tarball URL is allowed only on a direct dependency.
+blockExoticSubdeps: true
+
+# Download the pinned pnpm when the pnpm on PATH is a different version.
+pmOnFail: download
+
+# Fail the install when engines rejects the Node or the pnpm in use.
+engineStrict: true
+
+# The engines check uses this exact Node. This setting does not download Node.
+nodeVersion: 26.15.1
+
+# effect-tsgo patch rewrites tsrs in node_modules. A shared store would leak that binary.
+virtualStoreType: project
+
+# The install fails until every dependency build script is allowed or denied.
+strictDepBuilds: true
+
+# A missing or invalid peer dependency fails the install.
+strictPeerDependencies: true
+
+# @alchemy.run/*@2.0.0-beta.88 pins @distilled.cloud/*@1.0.0-rc.23 (peer effect ~4.1.7) while requiring effect ~4.2.0.
+# @cloudflare/unenv-preset@2.16.2 requires exact unenv 2.0.0-rc.24.
+overrides:
+  "@distilled.cloud/*>effect:peer": "4.2.2"
+  unenv: 2.0.0-rc.24
+
+# Two workspace packages that depend on each other fail the install. import/no-cycle covers files.
+disallowWorkspaceCycles: true
+
+# pnpm run and pnpm exec install when node_modules is stale.
+verifyDepsBeforeRun: install
+
+# traits pulls drizzle-kit, which pulls esbuild. @alchemy.run/cloudflare pulls workerd. Both install scripts select platform binaries.
 allowBuilds:
-  dprint: false
+  esbuild: true
+  workerd: true
+
+permissions:
+  traits:
+    skills: true
+
+# runtime: packages the shipped program imports. development: tooling, types, and tests.
+catalogs:
+  runtime:
+    "@effect/platform-node": 4.2.2
+    effect: 4.2.2
+  development:
+    "@alchemy.run/cloudflare": 2.0.0-beta.88
+    "@alchemy.run/github": 2.0.0-beta.88
+    "@cloudflare/workers-types": 5.20261223.1
+    "@effect/ai-openrouter": 4.2.2
+    "@effect/tsgo": 0.80.0
+    "@effect/vitest": 4.2.2
+    "@oxlint/plugins": 1.99.0
+    "@types/node": 26.6.12
+    "@types/three": 0.187.0
+    alchemy: 2.0.0-beta.88
+    happy-dom: 21.0.4
+    oxfmt: 0.84.0
+    oxlint: 1.99.0
+    oxlint-tsgolint: 7.1.2000
+    three: 0.187.0
+    tla: 0.0.33
+    traits: 0.6.1
+    tsrs: 7.1.0
+    tstyche: 7.2.5
+    typescript: 7.0.2
+    vite: 8.4.0
+    vitest: 5.1.2

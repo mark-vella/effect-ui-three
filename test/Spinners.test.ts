@@ -2,154 +2,171 @@
  * The example scene end to end on the runtime: the scene graph, frame steps,
  * pointer input through a real raycast, new props and teardown.
  */
-import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import * as Effect from "effect/Effect"
+import * as Predicate from "effect/Predicate"
 import * as THREE from "three"
-import { Spinners, type SpinnersProps } from "../example/Spinners.ts"
-import * as ThreeTest from "../src/testing/ThreeTest.ts"
 
-// Lets the runtime flush its microtask-scheduled renders and start mounts.
-const settle = Effect.promise(() =>
-  new Promise<void>((resolve) => setTimeout(resolve, 0))
-)
+import { assert, describe, it } from "@effect/vitest"
+
+import { Spinners, SpinnersEvents } from "../example/Spinners.ts"
+import type { SpinnersProps } from "../example/Spinners.ts"
+import * as ThreeTest from "../src/testing/ThreeTest.ts"
 
 /** Interaction's own step in `FrameLoop.Input`, beside the scene's. */
 const inputSteps = 1
 
-const setup = Effect.fnUntraced(function*(props: SpinnersProps) {
+const isMesh = (child: THREE.Object3D): child is THREE.Mesh =>
+  Predicate.hasProperty(child, "isMesh") && child.isMesh === true
+
+const setup = Effect.fnUntraced(function* (props: SpinnersProps) {
   const emitted: Array<unknown> = []
-  const { play, root, runtime } = yield* ThreeTest.mount(Spinners, props, {
-    onEmit: (event) => emitted.push(event)
+
+  const { play, root, runtime, settle } = yield* ThreeTest.mount(Spinners, props, {
+    onEmit: (event) => emitted.push(event),
   })
+
   const { loop, scene, threeHost } = runtime
+  // SAFETY: Spinners' root element is `h.group(...)`.
   const group = scene.children[0] as THREE.Group
-  const cubes = () =>
-    group.children.filter((child): child is THREE.Mesh =>
-      child instanceof THREE.Mesh
-    )
-  return { scene, loop, threeHost, root, emitted, group, cubes, play }
+  const cubes = () => group.children.filter(isMesh)
+
+  return { scene, loop, threeHost, root, emitted, group, cubes, play, settle }
 })
 
-const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(Effect.scoped)
+const run = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.scoped)
 
-const colorHex = (mesh: THREE.Mesh) =>
-  (mesh.material as THREE.MeshStandardMaterial).color.getHexString()
+const colorHex = (mesh: THREE.Mesh) => {
+  // SAFETY: Spinners attaches a single `MeshStandardMaterial` to every cube mesh.
+  return (mesh.material as THREE.MeshStandardMaterial).color.getHexString()
+}
 
 const hex = (name: string) => new THREE.Color(name).getHexString()
 
 describe("example scene", () => {
   it.effect("builds the scene graph from the view", () =>
-    run(Effect.gen(function*() {
-      const { cubes, group, scene } = yield* setup({ count: 3, speed: 1 })
-      assert.strictEqual(scene.children.length, 1)
-      assert.instanceOf(group.children[0], THREE.AmbientLight)
-      assert.instanceOf(group.children[1], THREE.DirectionalLight)
-      assert.deepStrictEqual(group.children[1]!.position.toArray(), [5, 5, 5])
-      assert.deepStrictEqual(cubes().map((cube) => cube.name), [
-        "cube-0",
-        "cube-1",
-        "cube-2"
-      ])
-      assert.deepStrictEqual(cubes().map((cube) => cube.position.x), [
-        -1.6,
-        0,
-        1.6
-      ])
-      const first = cubes()[0]!
-      assert.instanceOf(first.geometry, THREE.BoxGeometry)
-      assert.instanceOf(first.material, THREE.MeshStandardMaterial)
-      assert.strictEqual(colorHex(first), hex("royalblue"))
-    })))
+    run(
+      Effect.gen(function* () {
+        const { cubes, group, scene } = yield* setup({ count: 3, speed: 1 })
+        assert.strictEqual(scene.children.length, 1)
+        assert.instanceOf(group.children[0], THREE.AmbientLight)
+        assert.instanceOf(group.children[1], THREE.DirectionalLight)
+        assert.deepStrictEqual(group.children[1].position.toArray(), [5, 5, 5])
+        assert.deepStrictEqual(
+          cubes().map((cube) => cube.name),
+          ["cube-0", "cube-1", "cube-2"],
+        )
+        assert.deepStrictEqual(
+          cubes().map((cube) => cube.position.x),
+          [-1.6, 0, 1.6],
+        )
+        const first = cubes()[0]!
+        assert.instanceOf(first.geometry, THREE.BoxGeometry)
+        assert.instanceOf(first.material, THREE.MeshStandardMaterial)
+        assert.strictEqual(colorHex(first), hex("royalblue"))
+      }),
+    ),
+  )
 
   it.effect("runs a frame step per mounted Spin without any message", () =>
-    run(Effect.gen(function*() {
-      const { cubes, loop } = yield* setup({ count: 3, speed: 2 })
-      assert.strictEqual(loop.stats().steps, 3 + inputSteps)
-      loop.advance(0.5)
-      assert.closeTo(cubes()[0]!.rotation.y, 1, 1e-9)
-      assert.closeTo(cubes()[0]!.rotation.x, 0.5, 1e-9)
-    })))
+    run(
+      Effect.gen(function* () {
+        const { cubes, loop } = yield* setup({ count: 3, speed: 2 })
+        assert.strictEqual(loop.stats().steps, 3 + inputSteps)
+        loop.advance(0.5)
+        assert.closeTo(cubes()[0]!.rotation.y, 1, 1e-9)
+        assert.closeTo(cubes()[0]!.rotation.x, 0.5, 1e-9)
+      }),
+    ),
+  )
 
   it.effect("raycasts a click to the cube's handler and emits out of the tree", () =>
-    run(Effect.gen(function*() {
-      const { cubes, emitted, play } = yield* setup({ count: 3, speed: 0 })
-      play.click("cube-2")
-      yield* settle
-      assert.strictEqual(colorHex(cubes()[2]!), hex("hotpink"))
-      assert.deepStrictEqual(emitted, [{ _tag: "Picked", id: 2 }])
-      assert.isFalse(play.pointer({ type: "click", ndc: { x: 0.99, y: 0.99 } }))
-    })))
+    run(
+      Effect.gen(function* () {
+        const { cubes, emitted, play, settle } = yield* setup({ count: 3, speed: 0 })
+        play.click("cube-2")
+        yield* settle
+        assert.strictEqual(colorHex(cubes()[2]!), hex("hotpink"))
+        assert.deepStrictEqual(emitted, [SpinnersEvents.Picked({ id: 2 })])
+        assert.isFalse(play.pointer({ type: "click", ndc: { x: 0.99, y: 0.99 } }))
+      }),
+    ),
+  )
 
   it.effect("sends enter and leave as the pointer moves between cubes", () =>
-    run(Effect.gen(function*() {
-      const { cubes, play } = yield* setup({ count: 3, speed: 0 })
-      play.hover("cube-0")
-      yield* settle
-      assert.strictEqual(colorHex(cubes()[0]!), hex("orange"))
-      play.hover("cube-1")
-      yield* settle
-      assert.strictEqual(colorHex(cubes()[0]!), hex("royalblue"))
-      assert.strictEqual(colorHex(cubes()[1]!), hex("orange"))
-      play.leave()
-      yield* settle
-      assert.strictEqual(colorHex(cubes()[1]!), hex("royalblue"))
-    })))
+    run(
+      Effect.gen(function* () {
+        const { cubes, play, settle } = yield* setup({ count: 3, speed: 0 })
+        play.hover("cube-0")
+        yield* settle
+        assert.strictEqual(colorHex(cubes()[0]!), hex("orange"))
+        play.hover("cube-1")
+        yield* settle
+        assert.strictEqual(colorHex(cubes()[0]!), hex("royalblue"))
+        assert.strictEqual(colorHex(cubes()[1]!), hex("orange"))
+        play.leave()
+        yield* settle
+        assert.strictEqual(colorHex(cubes()[1]!), hex("royalblue"))
+      }),
+    ),
+  )
 
   it.effect("follows new props, removes cubes, stops their steps and disposes them", () =>
-    run(Effect.gen(function*() {
-      const { cubes, loop, root, threeHost } = yield* setup({
-        count: 3,
-        speed: 1
-      })
-      const removed = cubes()[2]!
-      const geometry = removed.geometry
-      let disposed = false
-      geometry.addEventListener("dispose", () => {
-        disposed = true
-      })
-      root.setProps({ count: 2, speed: 1 })
-      yield* settle
-      assert.deepStrictEqual(cubes().map((cube) => cube.name), [
-        "cube-0",
-        "cube-1"
-      ])
-      assert.deepStrictEqual(cubes().map((cube) => cube.position.x), [
-        -0.8,
-        0.8
-      ])
-      assert.isNull(removed.parent)
-      assert.isTrue(disposed)
-      assert.strictEqual(loop.stats().steps, 2 + inputSteps)
-      assert.isAbove(threeHost.stats().disposed, 0)
-    })))
+    run(
+      Effect.gen(function* () {
+        const { cubes, loop, root, settle, threeHost } = yield* setup({
+          count: 3,
+          speed: 1,
+        })
+
+        const removed = cubes()[2]!
+        const geometry = removed.geometry
+        let disposed = false
+        geometry.addEventListener("dispose", () => {
+          disposed = true
+        })
+        root.setProps({ count: 2, speed: 1 })
+        yield* settle
+        assert.deepStrictEqual(
+          cubes().map((cube) => cube.name),
+          ["cube-0", "cube-1"],
+        )
+        assert.deepStrictEqual(
+          cubes().map((cube) => cube.position.x),
+          [-0.8, 0.8],
+        )
+        assert.isNull(removed.parent)
+        assert.isTrue(disposed)
+        assert.strictEqual(loop.stats().steps, 2 + inputSteps)
+        assert.isAbove(threeHost.stats().disposed, 0)
+      }),
+    ),
+  )
 
   it.effect("keeps nodes across a re-render and skips unchanged array props", () =>
-    run(Effect.gen(function*() {
-      const { cubes, play, threeHost } = yield* setup({ count: 3, speed: 0 })
-      const before = cubes()
-      const stats = threeHost.stats()
-      // Hovering re-renders the whole view; every position prop is a fresh array.
-      play.hover("cube-1")
-      yield* settle
-      const after = threeHost.stats()
-      assert.deepStrictEqual(cubes(), before)
-      assert.strictEqual(after.created, stats.created)
-      // Only the hovered cube's colour reaches three.js.
-      assert.strictEqual(after.applied - stats.applied, 1)
-      assert.isAbove(after.setProp - stats.setProp, 1)
-    })))
+    run(
+      Effect.gen(function* () {
+        const { cubes, play, settle, threeHost } = yield* setup({ count: 3, speed: 0 })
+        const before = cubes()
+        const stats = threeHost.stats()
+        // Hovering re-renders the whole view; every position prop is a fresh array.
+        play.hover("cube-1")
+        yield* settle
+        const after = threeHost.stats()
+        assert.deepStrictEqual(cubes(), before)
+        assert.strictEqual(after.created, stats.created)
+        // Only the hovered cube's colour reaches three.js.
+        assert.strictEqual(after.applied - stats.applied, 1)
+        assert.isAbove(after.setProp - stats.setProp, 1)
+      }),
+    ),
+  )
 
   it.effect("tears the scene down when the Scope closes", () =>
-    Effect.gen(function*() {
-      const { loop, scene } = yield* Effect.scoped(
-        Effect.map(
-          setup({ count: 2, speed: 1 }),
-          ({ loop, scene }) => ({ loop, scene })
-        )
-      )
+    Effect.gen(function* () {
+      const { loop, scene, settle } = yield* setup({ count: 2, speed: 1 }).pipe(Effect.scoped)
       yield* settle
       assert.strictEqual(scene.children.length, 0)
       assert.isFalse(loop.stats().listening)
-    }))
+    }),
+  )
 })

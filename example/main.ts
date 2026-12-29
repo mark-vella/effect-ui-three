@@ -1,7 +1,12 @@
-import { BrowserHost } from "@effect/ui/html"
-import { Effect, Layer } from "effect"
+import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
+import * as BrowserHost from "effect/ui/html/BrowserHost"
+
 import { App } from "./App.ts"
 
-const Main = BrowserHost.mount(App, {}, document.getElementById("root")!)
+const root = document.getElementById("root")
 
-Layer.launch(Main).pipe(Effect.runFork)
+if (root !== null) {
+  const Main = BrowserHost.mount(App, {}, root)
+  Layer.launch(Main).pipe(Effect.runFork)
+}

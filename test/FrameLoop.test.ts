@@ -1,19 +1,25 @@
-import { TestAnimationFrames } from "@effect/ui/html/testing"
+import * as TestAnimationFrames from "effect/ui/html/testing/TestAnimationFrames"
+
 import { assert, describe, it } from "@effect/vitest"
+
 import * as FrameLoop from "../src/FrameLoop.ts"
 
-const record = (log: Array<string>, name: string): FrameLoop.Step => () => {
-  log.push(name)
-}
+const record =
+  (log: Array<string>, name: string): FrameLoop.Step =>
+  () => {
+    log.push(name)
+  }
 
 describe("FrameLoop", () => {
   describe("stages and order", () => {
     it("runs stages by their constraints and steps by order within one", () => {
       const loop = FrameLoop.make({ mode: "always" })
+
       const physics = FrameLoop.stage("physics", {
         after: [FrameLoop.Update],
-        before: [FrameLoop.Render]
+        before: [FrameLoop.Render],
       })
+
       const log: Array<string> = []
       loop.add(record(log, "render"), { stage: FrameLoop.Render })
       loop.add(record(log, "physics"), { stage: physics })
@@ -21,47 +27,53 @@ describe("FrameLoop", () => {
       loop.add(record(log, "update-early"), { order: -1 })
       loop.add(record(log, "update"))
       loop.advance(0.016)
-      assert.deepStrictEqual(log, [
-        "update-early",
-        "update",
-        "update-late",
-        "physics",
-        "render"
-      ])
+      assert.deepStrictEqual(log, ["update-early", "update", "update-late", "physics", "render"])
     })
 
     it("runs a stage's steps as its run callback says, for a fixed timestep", () => {
       const loop = FrameLoop.make({ mode: "always" })
       const fixed = 1 / 60
       let accumulated = 0
+
       const physics = FrameLoop.stage("physics", {
         after: [FrameLoop.Update],
         run: (frame, runSteps) => {
           accumulated += frame.delta
+
           while (accumulated >= fixed) {
             accumulated -= fixed
             runSteps(fixed)
           }
-        }
+        },
       })
+
       const deltas: Array<number> = []
-      loop.add((frame) => {
-        deltas.push(frame.delta)
-      }, { stage: physics })
+      loop.add(
+        (frame) => {
+          deltas.push(frame.delta)
+        },
+        { stage: physics },
+      )
       loop.advance(0.05)
       assert.strictEqual(deltas.length, 3)
-      for (const delta of deltas) assert.closeTo(delta, fixed, 1e-12)
+
+      for (const delta of deltas) {
+        assert.closeTo(delta, fixed, 1e-12)
+      }
+
       loop.advance(0.005)
       assert.strictEqual(deltas.length, 3)
     })
 
     it("refuses stages whose constraints form a cycle", () => {
       const loop = FrameLoop.make()
-      const a: FrameLoop.Stage = FrameLoop.stage("a", {
+
+      const cyclic: FrameLoop.Stage = FrameLoop.stage("a", {
         after: [FrameLoop.Render],
-        before: [FrameLoop.Update]
+        before: [FrameLoop.Update],
       })
-      loop.add(() => {}, { stage: a })
+
+      loop.add(() => {}, { stage: cyclic })
       assert.throws(() => loop.advance(0.016), /cycle/)
     })
   })
@@ -72,7 +84,10 @@ describe("FrameLoop", () => {
       const log: Array<string> = []
       loop.add(() => {
         log.push("first")
-        if (log.length === 1) loop.add(record(log, "added"))
+
+        if (log.length === 1) {
+          loop.add(record(log, "added"))
+        }
       })
       loop.advance(0.016)
       assert.deepStrictEqual(log, ["first"])
@@ -83,11 +98,14 @@ describe("FrameLoop", () => {
     it("stops a step removed during a frame, itself included", () => {
       const loop = FrameLoop.make({ mode: "always" })
       const log: Array<string> = []
+
       const removeSelf = loop.add(() => {
         log.push("self")
         removeSelf()
       })
+
       let removeLater = () => {}
+
       loop.add(() => {
         log.push("remover")
         removeLater()
@@ -102,13 +120,14 @@ describe("FrameLoop", () => {
     it("sorts thousands of added steps once, at the next frame", () => {
       const loop = FrameLoop.make({ mode: "always" })
       let runs = 0
-      const removals = Array.from(
-        { length: 5000 },
-        (_, i) => loop.add(() => runs++, { order: i % 7 })
-      )
+      const removals = Array.from({ length: 5000 }, (_, idx) => loop.add(() => runs++, { order: idx % 7 }))
       loop.advance(0.016)
       assert.strictEqual(runs, 5000)
-      for (const remove of removals) remove()
+
+      for (const remove of removals) {
+        remove()
+      }
+
       loop.advance(0.016)
       assert.strictEqual(runs, 5000)
       assert.strictEqual(loop.stats().steps, 0)
@@ -134,9 +153,14 @@ describe("FrameLoop", () => {
       const loop = FrameLoop.make()
       loop.advance(0.016)
       let moving = true
-      loop.add((frame) => {
-        if (moving) frame.invalidate()
-      }, { invalidate: "never" })
+      loop.add(
+        (frame) => {
+          if (moving) {
+            frame.invalidate()
+          }
+        },
+        { invalidate: "never" },
+      )
       assert.isTrue(loop.advance(0.016))
       moving = false
       assert.isFalse(loop.advance(0.016))
@@ -157,9 +181,12 @@ describe("FrameLoop", () => {
       const loop = FrameLoop.make({ mode: "always" })
       const errors: Array<unknown> = []
       let runs = 0
-      loop.add(() => {
-        throw new Error("boom")
-      }, { onError: (error) => errors.push(error) })
+      loop.add(
+        () => {
+          throw new Error("boom")
+        },
+        { onError: (error) => errors.push(error) },
+      )
       loop.add(() => runs++)
       loop.advance(0.016)
       loop.advance(0.016)

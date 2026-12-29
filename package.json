@@ -1,14 +1,107 @@
 {
-  "name": "@effect/ui-three",
-  "version": "0.0.0",
+  "name": "effect-ui-three",
+  "version": "0.1.0",
   "private": true,
-  "type": "module",
+  "description": "three.js vocabulary and host for Effect UI",
+  "keywords": [
+    "effect",
+    "three",
+    "threejs",
+    "typescript",
+    "ui",
+    "webgl",
+    "webgpu"
+  ],
   "license": "MIT",
-  "description": "three.js vocabulary and host for @effect/ui",
   "repository": {
     "type": "git",
-    "url": "https://github.com/filipfalcon/effect-ui-three.git"
+    "url": "https://github.com/mark-vella/effect-ui-three.git"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "sideEffects": [],
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    },
+    "./internal/*": null,
+    "./index": null,
+    "./*/index": null
+  },
+  "scripts": {
+    "prepare": "effect-tsgo patch --tsrs --no-typescript",
+    "dev": "vite",
+    "build": "tsrs -p tsconfig.build.json",
+    "typecheck": "tsrs --noEmit",
+    "lint": "node tools/gate/guard.ts -- oxlint --type-aware --deny-warnings --disable-nested-config",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "check": "node tools/gate/run.ts check",
+    "fence": "node tools/gate/fence.ts",
+    "gate": "node tools/gate/run.ts gate",
+    "gate:typetest": "tstyche",
+    "merge": "node tools/gate/merge.ts",
+    "test": "vitest run --project=!integration",
+    "test:affected": "vitest run --project=!integration --since-last-run",
+    "test:integration": "vitest run --project=integration --passWithNoTests",
+    "test-types": "tstyche",
+    "verify": "tla '**/*.tla.ts' -noTE",
+    "infra:github:plan": "pnpm --dir infra/github run plan",
+    "infra:github:deploy": "pnpm --dir infra/github run deploy",
+    "infra:state:bootstrap": "pnpm --dir infra/github run state:bootstrap"
+  },
+  "devDependencies": {
+    "@effect/ai-openrouter": "catalog:development",
+    "@effect/platform-node": "catalog:runtime",
+    "@effect/tsgo": "catalog:development",
+    "@effect/vitest": "catalog:development",
+    "@oxlint/plugins": "catalog:development",
+    "@types/node": "catalog:development",
+    "@types/three": "catalog:development",
+    "effect": "catalog:runtime",
+    "happy-dom": "catalog:development",
+    "oxfmt": "catalog:development",
+    "oxlint": "catalog:development",
+    "oxlint-tsgolint": "catalog:development",
+    "three": "catalog:development",
+    "tla": "catalog:development",
+    "traits": "catalog:development",
+    "tsrs": "catalog:development",
+    "tstyche": "catalog:development",
+    "typescript": "catalog:development",
+    "vite": "catalog:development",
+    "vitest": "catalog:development"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.2",
+    "three": "^0.187.0"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "26.15.1",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": "26.15.1",
+    "pnpm": "12.31.0"
+  },
+  "packageManager": "pnpm@12.31.0",
   "tags": [
     "typescript",
     "ui",
@@ -17,52 +110,5 @@
     "webgl",
     "webgpu",
     "effect"
-  ],
-  "keywords": [
-    "typescript",
-    "ui",
-    "three",
-    "threejs",
-    "webgl",
-    "webgpu",
-    "effect"
-  ],
-  "sideEffects": [],
-  "packageManager": "pnpm@11.20.0",
-  "exports": {
-    "./package.json": "./package.json",
-    ".": "./src/index.ts",
-    "./testing": "./src/testing/index.ts",
-    "./*": "./src/*.ts",
-    "./internal/*": null,
-    "./index": null,
-    "./*/index": null
-  },
-  "scripts": {
-    "dev": "vite",
-    "check": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest",
-    "test-types": "tstyche",
-    "lint": "dprint check",
-    "lint-fix": "dprint fmt"
-  },
-  "peerDependencies": {
-    "@effect/ui": "*",
-    "effect": "^4.1.6",
-    "three": "^0.187.0"
-  },
-  "devDependencies": {
-    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@6679263",
-    "@effect/vitest": "^4.1.6",
-    "@types/node": "^26.6.10",
-    "@types/three": "^0.187.0",
-    "dprint": "^0.65.0",
-    "effect": "^4.1.6",
-    "happy-dom": "^21.0.4",
-    "three": "^0.187.0",
-    "tstyche": "^7.2.5",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.6",
-    "vitest": "^5.1.1"
-  }
+  ]
 }

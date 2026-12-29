@@ -1,23 +1,12 @@
 /**
  * Every class `three` exports that can be a tag: subclasses of `Object3D`,
- * `Material`, `BufferGeometry`, `Texture` and the fogs.
+ * `Material`, `BufferGeometry`, `Texture`, `Plane`, `Skeleton`, `Color`, and the fogs.
  *
- * **This imports all of three.js.** The catalogue is found by scanning the
- * module's exports, so a bundler can't drop the classes an app doesn't use.
- * It suits prototyping and tools. For an app, spread `Three.core` and add the
- * classes it needs to `Three.make`.
- *
- * Tags are the class names with the first letter lowered: `torusKnotGeometry`,
- * `meshPhysicalMaterial`, `lOD`.
- *
- * ```ts
- * import { All } from "@effect/ui-three/All"
- *
- * const Scene = All.component({ ... })
- * ThreeCanvas.make("Scene", { props, scene: Scene, vocabulary: All })
- * ```
+ * **This imports all of three.js.** For production apps, prefer `Three.Core`
+ * composed via `Three.extend` / `Three.merge` with tree-shakeable packs.
  */
 import * as THREE from "three"
+
 import * as Three from "./Three.ts"
 
 type Exports = typeof THREE
@@ -29,34 +18,51 @@ type Base =
   | THREE.Texture
   | THREE.Fog
   | THREE.FogExp2
+  | THREE.Plane
+  | THREE.Skeleton
+  | THREE.Color
 
 /** The tags of every class `three` exports that can be one. */
 export type Catalogue = {
   readonly [
-    K in keyof Exports as Exports[K] extends new(...args: any) => Base
+    K in keyof Exports as Exports[K] extends new (...args: ReadonlyArray<any>) => Base
       ? Uncapitalize<K & string>
       : never
   ]: Exports[K]
 }
 
-const bases: ReadonlyArray<Function> = [
+const bases: ReadonlyArray<Three.Ctor> = [
   THREE.Object3D,
   THREE.Material,
   THREE.BufferGeometry,
   THREE.Texture,
   THREE.Fog,
-  THREE.FogExp2
+  THREE.FogExp2,
+  THREE.Plane,
+  THREE.Skeleton,
+  THREE.Color,
 ]
 
 const qualifies = (value: unknown): value is Three.Ctor =>
-  typeof value === "function" &&
-  bases.some((base) => value === base || value.prototype instanceof base)
+  typeof value === "function" && bases.some((base) => value === base || value.prototype instanceof base)
 
-export const catalogue: Catalogue = Object.fromEntries(
-  Object.entries(THREE)
-    .filter(([, value]) => qualifies(value))
-    .map(([name, value]) => [name[0]!.toLowerCase() + name.slice(1), value])
-) as unknown as Catalogue
+const buildCatalogue = (): Catalogue => {
+  const entries: Array<readonly [string, Three.Ctor]> = []
+
+  for (const [exportName, value] of Object.entries(THREE)) {
+    if (!qualifies(value) || exportName.length === 0) {
+      continue
+    }
+
+    const first = exportName.slice(0, 1).toLowerCase()
+    entries.push([first + exportName.slice(1), value])
+  }
+
+  // SAFETY: every entry passed `qualifies` and maps `Uncapitalize<K>` to `Exports[K]`.
+  return Object.fromEntries(entries) as Catalogue
+}
+
+export const catalogue: Catalogue = buildCatalogue()
 
 /** The vocabulary of every class `three` exports that can be a tag. */
 export const All: Three.Vocabulary<Catalogue> = Three.make(catalogue)

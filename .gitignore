@@ -1,6 +1,12 @@
-node_modules
-dist
-coverage
+.alchemy/
+node_modules/
+dist/
+coverage/
 *.tsbuildinfo
-.vite
+.vite/
 .DS_Store
+.env
+.env.*
+*.log
+Program_TTrace_*
+.vitest/

@@ -4,38 +4,26 @@
  * A step mutates nodes directly and sends no message, so a spinning mesh
  * costs one function call per frame rather than an `update`, a view and a
  * diff. The Model holds intent, such as a speed or a target; steps apply the
- * motion. This is the analogue of Threlte's `useTask` and React Three Fiber's
- * `useFrame`.
+ * motion.
  *
- * **Stages.** Steps run in stages, ordered by their `before` and `after`
- * constraints, and by `order` within a stage. `Update` runs first and
- * `Render` last; `Render` runs only on frames that should draw. A stage's
- * `run` callback decides how often its steps run in a frame, which is how a
- * fixed-timestep physics stage runs them several times or not at all.
+ * **Canonical stage DAG:**
+ * `Input -> FixedSim -> Update -> Lighting -> Cull -> BeforeRender -> Render`
  *
- * **Frames** come from `HtmlSubscription.AnimationFrames`, which the browser
- * host provides and `TestAnimationFrames` fires in tests. The loop listens
- * only while it needs frames, so an idle on-demand scene schedules nothing.
- *
- * **Render modes.**
- * - `"on-demand"`: draws when something invalidated the frame, or while a
- *   step that invalidates runs.
- * - `"always"`: draws every frame.
- * - `"manual"`: listens for no frames; each `advance` runs and draws one.
- *
- * Registering is cheap: added steps are sorted in once, at the start of the
- * next frame, and removed ones are dropped after it. The frame itself walks
- * flat arrays and allocates nothing.
+ * **Zero-fiber options:**
+ * - `FrameLoop.system` registers a Layer-scoped batch SoA step (0 per-entity fibers).
+ * - `FrameLoop.stepScoped` registers a per-node step via `Scope.addFinalizer` (0 resident fibers).
+ * - `FrameLoop.compose` fuses multiple behaviors on one `Object3D` without wrapper `h.group`s.
  */
-import type * as Command from "@effect/ui/Command"
-import * as Component from "@effect/ui/Component"
-import * as HtmlSubscription from "@effect/ui/html/HtmlSubscription"
-import * as Mount from "@effect/ui/Mount"
 import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
+import type * as Command from "effect/ui/Command"
+import * as Component from "effect/ui/Component"
+import * as Mount from "effect/ui/Mount"
+import * as HtmlSubscription from "effect/ui/html/HtmlSubscription"
 
 // ---------------------------------------------------------------------------
 // models
@@ -47,8 +35,10 @@ export interface Frame {
   readonly delta: number
   /** Seconds since the loop started. */
   readonly elapsed: number
-  /** Draws this frame even if nothing else asked for it. */
+  /** Draws this frame AND keeps the loop alive for the next frame while settling. */
   readonly invalidate: () => void
+  /** Marks shadow maps dirty for `shadowMode: "on-demand"` renderers. */
+  readonly invalidateShadows: () => void
 }
 
 export type Step = (frame: Frame) => void
@@ -63,9 +53,7 @@ export interface Stage {
    * Runs the stage's steps for a frame: once, several times with a fixed
    * delta, or not at all. Without it they run once.
    */
-  readonly run:
-    | ((frame: Frame, runSteps: (delta?: number) => void) => void)
-    | undefined
+  readonly run: ((frame: Frame, runSteps: (delta?: number) => void) => void) | undefined
 }
 
 /** Defines a stage. Stages are values, so two libraries' stages never collide. */
@@ -75,22 +63,78 @@ export const stage = (
     readonly before?: ReadonlyArray<Stage> | undefined
     readonly after?: ReadonlyArray<Stage> | undefined
     readonly run?: Stage["run"] | undefined
-  }
+  },
 ): Stage => ({
   name,
   before: options?.before ?? [],
   after: options?.after ?? [],
-  run: options?.run
+  run: options?.run,
 })
+
+export interface FixedStage {
+  readonly stage: Stage
+  readonly alpha: () => number
+}
+
+/** Creates a fixed-timestep accumulator stage (e.g. 60 Hz or 120 Hz physics/navigation). */
+export const fixedStage = (
+  name: string,
+  options: {
+    readonly hz: number
+    readonly maxSubsteps?: number | undefined
+    readonly before?: ReadonlyArray<Stage> | undefined
+    readonly after?: ReadonlyArray<Stage> | undefined
+  },
+): FixedStage => {
+  const stepSeconds = 1 / options.hz
+  const maxSubsteps = options.maxSubsteps ?? 5
+  let accumulator = 0
+  let currentAlpha = 0
+
+  const created = stage(name, {
+    before: options.before,
+    after: options.after,
+    run: (frame, runSteps) => {
+      accumulator += frame.delta
+      let substeps = 0
+
+      while (accumulator >= stepSeconds && substeps < maxSubsteps) {
+        runSteps(stepSeconds)
+        accumulator -= stepSeconds
+        substeps += 1
+      }
+
+      if (substeps === maxSubsteps && accumulator > stepSeconds) {
+        accumulator = 0
+      }
+
+      currentAlpha = accumulator / stepSeconds
+    },
+  })
+
+  return { stage: created, alpha: () => currentAlpha }
+}
 
 /** Where steps run by default, before rendering. */
 export const Update: Stage = stage("update")
 
-/** Where input is read, before `Update`: coalesced pointer moves, for one. */
+/** Where input is read, before `Update`: coalesced pointer moves & held keys. */
 export const Input: Stage = stage("input", { before: [Update] })
 
+/** Fixed-timestep simulation stage between `Input` and `Update`. */
+export const FixedSim: Stage = stage("fixed-sim", { after: [Input], before: [Update] })
+
+/** Where dynamic sun/sky/shadow-dirty synchronization runs after `Update`. */
+export const Lighting: Stage = stage("lighting", { after: [Update] })
+
+/** Where room/portal occlusion culling runs after `Lighting`. */
+export const Cull: Stage = stage("cull", { after: [Lighting] })
+
+/** Where pre-render FBO passes, overlays, and instance flushes run right before `Render`. */
+export const BeforeRender: Stage = stage("before-render", { after: [Cull] })
+
 /** Where the canvas draws the scene. It runs only on frames that should draw. */
-export const Render: Stage = stage("render", { after: [Update] })
+export const Render: Stage = stage("render", { after: [BeforeRender] })
 
 export interface StepOptions {
   readonly stage?: Stage | undefined
@@ -103,7 +147,7 @@ export interface StepOptions {
    */
   readonly invalidate?: "always" | "never" | undefined
   /** Called with what the step threw. The step is removed first. */
-  readonly onError?: ((error: unknown) => void) | undefined
+  readonly onError?: ((cause: unknown) => void) | undefined
 }
 
 export interface Stats {
@@ -111,15 +155,20 @@ export interface Stats {
   readonly drawn: number
   readonly steps: number
   readonly listening: boolean
+  readonly shadowInvalidations: number
 }
 
-export interface FrameLoopShape {
+export interface FrameLoopApi {
   readonly mode: () => RenderMode
   readonly setMode: (mode: RenderMode) => void
   /** Adds a step and returns its removal. */
   readonly add: (step: Step, options?: StepOptions) => () => void
   /** Asks for the next frame to be drawn. */
   readonly invalidate: () => void
+  /** Marks shadow maps dirty and requests a frame. */
+  readonly invalidateShadows: () => void
+  /** Consumes the shadow-dirty flag (returns true if shadows should re-render). */
+  readonly consumeShadowsDirty: () => boolean
   /**
    * Asks for one more frame without drawing it, so steps run: a coalesced
    * pointer move waiting in `Input`, for one.
@@ -135,9 +184,13 @@ export interface FrameLoopShape {
   readonly close: () => void
 }
 
-export class FrameLoop extends Context.Service<FrameLoop, FrameLoopShape>()(
-  "@effect/ui-three/FrameLoop"
-) {}
+export class FrameLoop extends Context.Service<FrameLoop, FrameLoopApi>()("effect-ui-three/FrameLoop") {}
+
+declare module "effect/ui/Command" {
+  interface FrameworkServices {
+    readonly ThreeFrameLoop: FrameLoop
+  }
+}
 
 // ---------------------------------------------------------------------------
 // loop
@@ -149,64 +202,144 @@ interface Entry {
   readonly order: number
   readonly seq: number
   readonly auto: boolean
-  readonly onError: ((error: unknown) => void) | undefined
+  readonly onError: ((cause: unknown) => void) | undefined
   removed: boolean
+}
+
+interface StageBucket {
+  readonly stage: Stage
+  readonly entries: Array<Entry>
+  readonly afterRender: boolean
 }
 
 /** Orders stages by their constraints, keeping first-seen order otherwise. */
 const sortStages = (seeds: Iterable<Stage>): Array<Stage> => {
   const all: Array<Stage> = []
   const seen = new Set<Stage>()
-  const visit = (s: Stage) => {
-    if (seen.has(s)) return
-    seen.add(s)
-    all.push(s)
-    for (const other of s.before) visit(other)
-    for (const other of s.after) visit(other)
-  }
-  for (const s of seeds) visit(s)
-  const edges = new Map<Stage, Set<Stage>>(all.map((s) => [s, new Set()]))
-  for (const s of all) {
-    for (const later of s.before) edges.get(s)!.add(later)
-    for (const earlier of s.after) edges.get(earlier)!.add(s)
-  }
-  const incoming = new Map<Stage, number>(all.map((s) => [s, 0]))
-  for (const targets of edges.values()) {
-    for (const t of targets) incoming.set(t, incoming.get(t)! + 1)
-  }
-  const ready = all.filter((s) => incoming.get(s) === 0)
-  const sorted: Array<Stage> = []
-  while (ready.length > 0) {
-    const s = ready.shift()!
-    sorted.push(s)
-    for (const t of edges.get(s)!) {
-      const n = incoming.get(t)! - 1
-      incoming.set(t, n)
-      if (n === 0) ready.push(t)
+
+  const visit = (current: Stage): void => {
+    if (seen.has(current)) {
+      return
+    }
+
+    seen.add(current)
+    all.push(current)
+
+    for (const other of current.before) {
+      visit(other)
+    }
+
+    for (const other of current.after) {
+      visit(other)
     }
   }
+
+  for (const seed of seeds) {
+    visit(seed)
+  }
+
+  const edges = new Map<Stage, Set<Stage>>(all.map((current) => [current, new Set<Stage>()]))
+
+  for (const current of all) {
+    const outgoing = edges.get(current)
+
+    if (outgoing !== undefined) {
+      for (const later of current.before) {
+        outgoing.add(later)
+      }
+    }
+
+    for (const earlier of current.after) {
+      const earlierOutgoing = edges.get(earlier)
+
+      if (earlierOutgoing !== undefined) {
+        earlierOutgoing.add(current)
+      }
+    }
+  }
+
+  const incoming = new Map<Stage, number>(all.map((current) => [current, 0]))
+
+  for (const targets of edges.values()) {
+    for (const target of targets) {
+      incoming.set(target, (incoming.get(target) ?? 0) + 1)
+    }
+  }
+
+  const ready = all.filter((current) => incoming.get(current) === 0)
+  const sorted: Array<Stage> = []
+
+  while (ready.length > 0) {
+    const current = ready.shift()
+
+    if (current === undefined) {
+      break
+    }
+
+    sorted.push(current)
+    const outgoing = edges.get(current)
+
+    if (outgoing !== undefined) {
+      for (const target of outgoing) {
+        const nextCount = (incoming.get(target) ?? 0) - 1
+        incoming.set(target, nextCount)
+
+        if (nextCount === 0) {
+          ready.push(target)
+        }
+      }
+    }
+  }
+
   if (sorted.length !== all.length) {
     throw new Error("frame loop: stage constraints form a cycle")
   }
+
   return sorted
 }
 
-const reportError = (error: unknown) => {
-  console.error("frame loop: a step threw and was removed", error)
+const buildBuckets = (
+  ordered: ReadonlyArray<Stage>,
+  existing: ReadonlyMap<Stage, Array<Entry>>,
+): Array<StageBucket> => {
+  let seenRender = false
+
+  return ordered.map((current) => {
+    const afterRender = seenRender
+
+    if (current === Render) {
+      seenRender = true
+    }
+
+    return {
+      stage: current,
+      entries: existing.get(current) ?? [],
+      afterRender,
+    }
+  })
 }
 
 export interface MakeOptions {
   readonly mode?: RenderMode | undefined
   /** Where frames come from. Without one, only `advance` runs frames. */
   readonly frames?: HtmlSubscription.AnimationFrames | undefined
+  /** Maximum frame delta in seconds when driven by AnimationFrames (default `0.05`). */
+  readonly maxDelta?: number | undefined
+  /** Fallback error sink for uncaught step errors without per-step `onError`. */
+  readonly onError?: ((cause: unknown) => void) | undefined
 }
 
-export const make = (options?: MakeOptions): FrameLoopShape => {
+const defaultReportError: (cause: unknown) => void = () => {}
+
+export const make = (options?: MakeOptions): FrameLoopApi => {
   let mode: RenderMode = options?.mode ?? "on-demand"
   const frames = options?.frames
+  const maxDelta = options?.maxDelta ?? 0
+  const fallbackOnError = options?.onError ?? defaultReportError
 
-  let stages: Array<Stage> = sortStages([Input, Update, Render])
-  let byStage: Array<Array<Entry>> = stages.map(() => [])
+  const initialStages = sortStages([Input, FixedSim, Update, Lighting, Cull, BeforeRender, Render])
+  let buckets: Array<StageBucket> = buildBuckets(initialStages, new Map())
+  let knownStages = new Set<Stage>(initialStages)
   let pending: Array<Entry> = []
   let removedSome = false
   let active = 0
@@ -214,17 +347,38 @@ export const make = (options?: MakeOptions): FrameLoopShape => {
   let seq = 0
 
   let invalidated = true
+  let continueNextFrame = false
+  let shadowsDirty = true
+  let shadowInvalidations = 1
   let requested = false
   let elapsed = 0
   let frameCount = 0
   let drawn = 0
+  let inAdvance = false
 
   const frame = {
     delta: 0,
     elapsed: 0,
     invalidate: () => {
       invalidated = true
-    }
+
+      if (inAdvance) {
+        continueNextFrame = true
+      } else {
+        wake()
+      }
+    },
+    invalidateShadows: () => {
+      shadowsDirty = true
+      shadowInvalidations += 1
+      invalidated = true
+
+      if (inAdvance) {
+        continueNextFrame = true
+      } else {
+        wake()
+      }
+    },
   }
 
   // frame source ------------------------------------------------------------
@@ -232,127 +386,210 @@ export const make = (options?: MakeOptions): FrameLoopShape => {
   let unlisten: (() => void) | undefined
   let last = 0
 
-  const needsFrames = () =>
-    frames !== undefined && mode !== "manual" &&
-    (mode === "always" || invalidated || requested || autoCount > 0 ||
-      pending.length > 0)
+  const needsFrames = (): boolean =>
+    frames !== undefined &&
+    mode !== "manual" &&
+    (mode === "always" || invalidated || continueNextFrame || requested || autoCount > 0 || pending.length > 0)
 
-  const stop = () => {
-    if (unlisten === undefined) return
-    const f = unlisten
+  const stop = (): void => {
+    if (unlisten === undefined) {
+      return
+    }
+
+    const cancel = unlisten
     unlisten = undefined
-    f()
+    cancel()
   }
 
-  const wake = () => {
-    if (unlisten !== undefined || !needsFrames()) return
+  const wake = (): void => {
+    if (unlisten !== undefined || !needsFrames() || frames === undefined) {
+      return
+    }
+
     // Measured from now, so a resumed loop doesn't see the idle time as delta.
-    last = frames!.now()
-    unlisten = frames!.listen((time) => {
-      const delta = Math.max(0, time - last) / 1000
+    last = frames.now()
+    unlisten = frames.listen((time) => {
+      const rawDelta = Math.max(0, time - last) / 1000
+      const delta = maxDelta > 0 ? Math.min(rawDelta, maxDelta) : rawDelta
       last = time
       advance(delta)
-      if (!needsFrames()) stop()
+
+      if (!needsFrames()) {
+        stop()
+      }
     })
   }
 
   // registration -------------------------------------------------------------
 
-  const settle = () => {
-    if (pending.length > 0) {
-      if (pending.some((e) => !stages.includes(e.stage))) {
-        const old = new Map(stages.map((s, i) => [s, byStage[i]!]))
-        stages = sortStages([...stages, ...pending.map((e) => e.stage)])
-        byStage = stages.map((s) => old.get(s) ?? [])
+  const settle = (): void => {
+    if (pending.length === 0) {
+      return
+    }
+
+    let needsResort = false
+
+    for (const entry of pending) {
+      if (!knownStages.has(entry.stage)) {
+        needsResort = true
+        break
       }
-      const touched = new Set<number>()
-      for (const entry of pending) {
-        if (entry.removed) continue
-        const index = stages.indexOf(entry.stage)
-        byStage[index]!.push(entry)
-        touched.add(index)
+    }
+
+    if (needsResort) {
+      const existing = new Map<Stage, Array<Entry>>(buckets.map((bucket) => [bucket.stage, bucket.entries]))
+      const ordered = sortStages([...buckets.map((bucket) => bucket.stage), ...pending.map((entry) => entry.stage)])
+      buckets = buildBuckets(ordered, existing)
+      knownStages = new Set(ordered)
+    }
+
+    const touched = new Set<StageBucket>()
+    const byStage = new Map<Stage, StageBucket>(buckets.map((bucket) => [bucket.stage, bucket]))
+
+    for (const entry of pending) {
+      if (entry.removed) {
+        continue
       }
-      pending = []
-      for (const index of touched) {
-        byStage[index]!.sort((a, b) => a.order - b.order || a.seq - b.seq)
+
+      const bucket = byStage.get(entry.stage)
+
+      if (bucket !== undefined) {
+        bucket.entries.push(entry)
+        touched.add(bucket)
+      }
+    }
+
+    pending = []
+
+    for (const bucket of touched) {
+      bucket.entries.sort((left, right) => left.order - right.order || left.seq - right.seq)
+    }
+  }
+
+  const compact = (): void => {
+    if (!removedSome) {
+      return
+    }
+
+    removedSome = false
+
+    for (const bucket of buckets) {
+      if (bucket.entries.some((entry) => entry.removed)) {
+        const kept = bucket.entries.filter((entry) => !entry.removed)
+        bucket.entries.length = 0
+
+        for (const item of kept) {
+          bucket.entries.push(item)
+        }
       }
     }
   }
 
-  const compact = () => {
-    if (!removedSome) return
-    removedSome = false
-    byStage = byStage.map((entries) => entries.filter((e) => !e.removed))
-  }
+  const remove = (entry: Entry): void => {
+    if (entry.removed) {
+      return
+    }
 
-  const remove = (entry: Entry) => {
-    if (entry.removed) return
     entry.removed = true
     removedSome = true
-    active--
-    if (entry.auto) autoCount--
+    active -= 1
+
+    if (entry.auto) {
+      autoCount -= 1
+    }
   }
 
-  const add: FrameLoopShape["add"] = (step, stepOptions) => {
+  const add: FrameLoopApi["add"] = (stepFn, stepOptions) => {
+    const targetStage = stepOptions?.stage ?? Update
+
     const entry: Entry = {
-      step,
-      stage: stepOptions?.stage ?? Update,
+      step: stepFn,
+      stage: targetStage,
       order: stepOptions?.order ?? 0,
       seq: seq++,
       auto: (stepOptions?.invalidate ?? "always") === "always",
       onError: stepOptions?.onError,
-      removed: false
+      removed: false,
     }
+
     pending.push(entry)
-    active++
-    if (entry.auto) autoCount++
+    active += 1
+
+    if (entry.auto) {
+      autoCount += 1
+    }
+
     wake()
+
     return () => remove(entry)
   }
 
   // frames -------------------------------------------------------------------
 
-  const runEntries = (entries: Array<Entry>) => {
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i]!
-      if (entry.removed) continue
+  const runEntries = (entries: ReadonlyArray<Entry>): void => {
+    for (const entry of entries) {
+      if (entry.removed) {
+        continue
+      }
+
       try {
         entry.step(frame)
       } catch (error) {
         remove(entry)
-        ;(entry.onError ?? reportError)(error)
+        ;(entry.onError ?? fallbackOnError)(error)
       }
     }
   }
 
   const advance = (delta: number): boolean => {
     requested = false
-    settle()
-    elapsed += delta
-    frame.elapsed = elapsed
+    continueNextFrame = false
+    inAdvance = true
     let draw = false
-    for (let s = 0; s < stages.length; s++) {
-      const current = stages[s]!
-      if (current === Render) {
-        draw = mode === "always" || mode === "manual" || invalidated ||
-          autoCount > 0
-        invalidated = false
-        if (!draw) continue
+
+    try {
+      settle()
+      elapsed += delta
+      frame.elapsed = elapsed
+
+      for (const bucket of buckets) {
+        const current = bucket.stage
+
+        if (current === Render) {
+          draw = mode === "always" || mode === "manual" || invalidated || autoCount > 0
+          invalidated = false
+
+          if (!draw) {
+            continue
+          }
+        } else if (bucket.afterRender && !draw) {
+          continue
+        }
+
+        frame.delta = delta
+
+        if (current.run === undefined) {
+          runEntries(bucket.entries)
+        } else {
+          current.run(frame, (fixed) => {
+            const previousDelta = frame.delta
+            frame.delta = fixed ?? delta
+            runEntries(bucket.entries)
+            frame.delta = previousDelta
+          })
+        }
       }
-      const entries = byStage[s]!
-      frame.delta = delta
-      if (current.run === undefined) {
-        runEntries(entries)
-      } else {
-        current.run(frame, (fixed) => {
-          frame.delta = fixed ?? delta
-          runEntries(entries)
-        })
+
+      compact()
+      frameCount += 1
+
+      if (draw) {
+        drawn += 1
       }
+    } finally {
+      inAdvance = false
     }
-    compact()
-    frameCount++
-    if (draw) drawn++
+
     return draw
   }
 
@@ -363,13 +600,29 @@ export const make = (options?: MakeOptions): FrameLoopShape => {
     mode: () => mode,
     setMode(next) {
       mode = next
-      if (mode === "manual") stop()
-      else wake()
+
+      if (mode === "manual") {
+        stop()
+      } else {
+        wake()
+      }
     },
     add,
     invalidate() {
       invalidated = true
       wake()
+    },
+    invalidateShadows() {
+      shadowsDirty = true
+      shadowInvalidations += 1
+      invalidated = true
+      wake()
+    },
+    consumeShadowsDirty() {
+      const wasDirty = shadowsDirty
+      shadowsDirty = false
+
+      return wasDirty
     },
     request() {
       requested = true
@@ -380,37 +633,142 @@ export const make = (options?: MakeOptions): FrameLoopShape => {
       frames: frameCount,
       drawn,
       steps: active,
-      listening: unlisten !== undefined
+      listening: unlisten !== undefined,
+      shadowInvalidations,
     }),
-    close: stop
+    close: stop,
   }
 }
 
 /** Provides `loop` as the `FrameLoop` service. */
-export const layerFrom = (loop: FrameLoopShape): Layer.Layer<FrameLoop> =>
-  Layer.succeed(FrameLoop, loop)
+export const layerFrom = (loop: FrameLoopApi): Layer.Layer<FrameLoop> => Layer.succeed(FrameLoop, loop)
 
 /**
  * A loop fed by `HtmlSubscription.AnimationFrames`, closed with the Layer. It
  * gets no frames where nothing provides the reference.
  */
-export const layer = (
-  options?: { readonly mode?: RenderMode | undefined }
-): Layer.Layer<FrameLoop> =>
+export const layer = (options?: {
+  readonly mode?: RenderMode | undefined
+  readonly maxDelta?: number | undefined
+}): Layer.Layer<FrameLoop> =>
   Layer.effect(
     FrameLoop,
-    Effect.gen(function*() {
+    Effect.gen(function* () {
       const frames = yield* HtmlSubscription.AnimationFrames
+
       return yield* Effect.acquireRelease(
-        Effect.sync(() => make({ mode: options?.mode, frames })),
-        (loop) => Effect.sync(loop.close)
+        Effect.sync(() => make({ mode: options?.mode, maxDelta: options?.maxDelta, frames })),
+        (loop) => Effect.sync(loop.close),
       )
-    })
+    }),
   )
 
 // ---------------------------------------------------------------------------
 // author API
 // ---------------------------------------------------------------------------
+
+/**
+ * Registers a Layer-scoped batch simulation system on `FrameLoop` with ZERO per-entity fibers.
+ */
+export const system = <R = never>(
+  options: StepOptions,
+  makeStep: Effect.Effect<Step, never, R | Scope.Scope>,
+): Layer.Layer<never, never, FrameLoop | Exclude<R, Scope.Scope>> =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const loop = yield* FrameLoop
+      const stepFn = yield* makeStep
+      yield* Effect.acquireRelease(
+        Effect.sync(() => loop.add(stepFn, options)),
+        (removeStep) => Effect.sync(removeStep),
+      )
+    }),
+  )
+
+/**
+ * Defines a zero-resident-fiber mount that registers a step on `FrameLoop`
+ * tied to the mount's `Scope` and exits immediately. Read dynamic state via
+ * a mounted `AtomRegistry` `Node` or mutable ref.
+ */
+export const stepScoped = <Node, R = never>(
+  name: string,
+  options: {
+    readonly stage?: Stage | undefined
+    readonly order?: number | undefined
+    readonly invalidate?: "always" | "never" | undefined
+    readonly onError?: ((cause: unknown) => void) | undefined
+  },
+  setup: (node: Node) => Effect.Effect<Step, never, R | Scope.Scope>,
+) =>
+  Mount.make(name, { args: {} }, (node: Node) =>
+    Effect.gen(function* () {
+      const loop = yield* FrameLoop
+      const scope = yield* Effect.scope
+      const run = yield* setup(node)
+      const removeStep = loop.add(run, options)
+      yield* Scope.addFinalizer(scope, Effect.sync(removeStep))
+
+      return Component.noop
+    }),
+  )
+
+/**
+ * Composes multiple step setups onto ONE element mount without wrapper `h.group`s.
+ */
+export const compose = <const In extends Command.ArgsInput, Node, R = never>(
+  name: string,
+  options: {
+    readonly args: In
+  },
+  setups: ReadonlyArray<{
+    readonly stage?: Stage | undefined
+    readonly order?: number | undefined
+    readonly invalidate?: "always" | "never" | undefined
+    readonly setup: (node: Node, args: () => Command.ArgsOf<In>) => Effect.Effect<Step, never, R>
+  }>,
+) =>
+  Mount.make(name, { args: options.args }, (node: Node, initial, changes) =>
+    Effect.gen(function* () {
+      let current = initial
+      const loop = yield* FrameLoop
+      const failed = yield* Deferred.make<never>()
+      const steps: Array<{ readonly run: Step; readonly options: StepOptions }> = []
+
+      for (const spec of setups) {
+        const run = yield* spec.setup(node, () => current)
+        steps.push({
+          run,
+          options: {
+            stage: spec.stage,
+            order: spec.order,
+            invalidate: spec.invalidate,
+            onError: (cause) => {
+              Deferred.doneUnsafe(failed, Effect.die(cause))
+            },
+          },
+        })
+      }
+
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => steps.map((item) => loop.add(item.run, item.options))),
+        () =>
+          Effect.raceFirst(
+            Stream.runForEach(changes, (next) =>
+              Effect.sync(() => {
+                current = next
+              }),
+            ).pipe(Effect.andThen(Effect.never)),
+            Deferred.await(failed),
+          ),
+        (removals) =>
+          Effect.sync(() => {
+            for (const removeStep of removals) {
+              removeStep()
+            }
+          }),
+      )
+    }),
+  )
 
 /**
  * Defines a mount that runs a step on its node every frame for as long as
@@ -420,64 +778,48 @@ export const layer = (
  * step. It gets the node and `args()`, which reads the latest args without a
  * re-render. A step that throws is removed and fails the mount, which fails
  * the component that rendered it.
- *
- * ```ts
- * const Spin = FrameLoop.step("Spin", { args: { speed: Schema.Number } },
- *   (node: THREE.Object3D, args) =>
- *     Effect.succeed((frame) => { node.rotation.y += args().speed * frame.delta }))
- *
- * // in a view
- * h.mesh.onMount(Spin({ speed: model.speed }))
- * ```
  */
-export const step = <
-  const Name extends string,
-  const In extends Command.ArgsInput,
-  Node,
-  R = never
->(
-  name: Name,
+export const step = <const In extends Command.ArgsInput, Node, R = never>(
+  name: string,
   options: {
     readonly args: In
     readonly stage?: Stage | undefined
     readonly order?: number | undefined
     readonly invalidate?: "always" | "never" | undefined
   },
-  setup: (
-    node: Node,
-    args: () => Command.ArgsOf<In>
-  ) => Effect.Effect<Step, never, R>
+  setup: (node: Node, args: () => Command.ArgsOf<In>) => Effect.Effect<Step, never, R>,
 ) =>
-  Mount.make(
-    name,
-    { args: options.args },
-    (node: Node, initial, changes) =>
-      Effect.gen(function*() {
-        let current = initial
-        const loop = yield* FrameLoop
-        const run = yield* setup(node, () => current)
-        const failed = yield* Deferred.make<never>()
-        yield* Effect.acquireUseRelease(
-          Effect.sync(() =>
-            loop.add(run, {
-              stage: options.stage,
-              order: options.order,
-              invalidate: options.invalidate,
-              onError: (error) => {
-                Deferred.doneUnsafe(failed, Effect.die(error))
-              }
-            })
-          ),
-          () =>
-            Effect.raceFirst(
-              Stream.runForEach(changes, (next) =>
-                Effect.sync(() => {
-                  current = next
-                })).pipe(Effect.andThen(Effect.never)),
-              Deferred.await(failed)
-            ),
-          (removeStep) => Effect.sync(removeStep)
-        )
-        return Component.noop
-      })
+  Mount.make(name, { args: options.args }, (node: Node, initial, changes) =>
+    Effect.gen(function* () {
+      let current = initial
+      const loop = yield* FrameLoop
+      const run = yield* setup(node, () => current)
+      const failed = yield* Deferred.make<never>()
+      const hasArgs = Object.keys(options.args).length > 0
+
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() =>
+          loop.add(run, {
+            stage: options.stage,
+            order: options.order,
+            invalidate: options.invalidate,
+            onError: (cause) => {
+              Deferred.doneUnsafe(failed, Effect.die(cause))
+            },
+          }),
+        ),
+        () =>
+          hasArgs
+            ? Effect.raceFirst(
+                Stream.runForEach(changes, (next) =>
+                  Effect.sync(() => {
+                    current = next
+                  }),
+                ).pipe(Effect.andThen(Effect.never)),
+                Deferred.await(failed),
+              )
+            : Deferred.await(failed),
+        (removeStep) => Effect.sync(removeStep),
+      )
+    }),
   )

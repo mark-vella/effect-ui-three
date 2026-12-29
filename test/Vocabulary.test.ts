@@ -1,9 +1,12 @@
-import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
 import * as THREE from "three"
+
+import { assert, describe, it } from "@effect/vitest"
+
 import { All, catalogue as all } from "../src/All.ts"
-import * as ThreeTest from "../src/testing/ThreeTest.ts"
 import * as Three from "../src/Three.ts"
+import * as ThreeTest from "../src/testing/ThreeTest.ts"
 
 class Spinner extends THREE.Group {
   speed = 1
@@ -13,29 +16,28 @@ const Scene = Three.make({ ...Three.core, spinner: Spinner })
 
 describe("vocabulary", () => {
   it.effect("renders a class added to the catalogue, with its own props", () =>
-    Effect.gen(function*() {
+    Effect.gen(function* () {
       const App = Scene.component({
         name: "App",
         model: Schema.Null,
-        message: Schema.Never
+        message: Schema.Never,
       }).make({
         init: () => null,
         update: (model) => model,
-        view: (h) =>
-          h.spinner.set({ speed: 3, name: "s" }).children(h.mesh(h.boxGeometry))
+        view: (h) => h.spinner.set({ speed: 3, name: "s" }).children(h.mesh(h.boxGeometry)),
       })
+
       const { runtime } = yield* ThreeTest.mount(App, {}, { vocabulary: Scene })
       const spinner = runtime.scene.children[0]
       assert.instanceOf(spinner, Spinner)
-      assert.strictEqual((spinner as Spinner).speed, 3)
-      assert.instanceOf(spinner!.children[0], THREE.Mesh)
-    }).pipe(Effect.scoped))
+      assert.strictEqual(spinner.speed, 3)
+      assert.instanceOf(spinner.children[0], THREE.Mesh)
+    }).pipe(Effect.scoped),
+  )
 
   it("refuses a tag that would shadow a name on h", () => {
-    assert.throws(
-      () => Three.make({ text: THREE.Mesh } as any),
-      /would shadow h\.text/
-    )
+    // SAFETY: intentionally passing a reserved tag name to test runtime rejection.
+    assert.throws(() => Three.make({ text: THREE.Mesh } as any), /would shadow h\.text/)
   })
 
   it("finds every class three exports that can be a tag", () => {

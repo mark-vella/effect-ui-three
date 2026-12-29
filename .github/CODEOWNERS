@@ -1,0 +1,7 @@
+/.github/ @mark-vella
+/tools/ @mark-vella
+/infra/github/ @mark-vella
+/package.json @mark-vella
+/tsconfig.json @mark-vella
+/oxlint.config.ts @mark-vella
+/oxlint-suppressions.json @mark-vella
